@@ -13,11 +13,19 @@ const {
 const { GoogleGenerativeAI } = require("@google/generative-ai");
 const Groq = require("groq-sdk");
 const https = require("https");
+const { buildSystemPrompt } = require("./systemPrompt");
+const chatStore = require("./chatStore");
 
 const { TOKEN, CLIENT_ID, GUILD_ID, GEMINI_API_KEY, GEMINI_MODEL, GROQ_API_KEY } = require("dotenv").config().parsed;
 
+const GROQ_MODEL = "openai/gpt-oss-120b";
+const GEMINI_MODEL_NAME = GEMINI_MODEL || "gemini-2.5-flash";
+
 const genAI = new GoogleGenerativeAI(GEMINI_API_KEY);
-const geminiModel = genAI.getGenerativeModel({ model: GEMINI_MODEL || "gemini-2.5-flash" });
+const geminiModel = genAI.getGenerativeModel({
+  model: GEMINI_MODEL_NAME,
+  systemInstruction: buildSystemPrompt("Google", GEMINI_MODEL_NAME),
+});
 
 const groq = new Groq({ apiKey: GROQ_API_KEY });
 
@@ -25,6 +33,7 @@ const groq = new Groq({ apiKey: GROQ_API_KEY });
 async function chatWithFallback(history, userText) {
   // 把對話歷史轉成 OpenAI 格式（Groq 相容）
   const groqMessages = [
+    { role: "system", content: buildSystemPrompt("Groq", GROQ_MODEL) },
     ...history.slice(0, -1).map((h) => ({
       role: h.role === "model" ? "assistant" : "user",
       content: h.parts[0].text,
@@ -34,7 +43,7 @@ async function chatWithFallback(history, userText) {
 
   try {
     const res = await groq.chat.completions.create({
-      model: "openai/gpt-oss-120b",
+      model: GROQ_MODEL,
       messages: groqMessages,
     });
     return { reply: res.choices[0].message.content, provider: "Groq" };
@@ -104,7 +113,7 @@ client.on(Events.MessageCreate, async (message) => {
 
   // 取得或建立該 channel 的對話歷史
   if (!channelChats.has(message.channelId)) {
-    channelChats.set(message.channelId, []);
+    channelChats.set(message.channelId, chatStore.load(message.channelId));
   }
   const history = channelChats.get(message.channelId);
 
@@ -154,6 +163,8 @@ client.on(Events.MessageCreate, async (message) => {
 
     // 超過 20 則截掉最舊的（保留偶數筆維持 user/model 交替）
     while (history.length > 20) history.splice(0, 2);
+
+    chatStore.append(message.channelId, history.slice(-2));
 
     // Discord 單則訊息上限 2000 字
     if (reply.length > 2000) {
